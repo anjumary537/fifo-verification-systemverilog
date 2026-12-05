@@ -15,21 +15,34 @@ testbench, simulated with Cadence Xcelium (EDA Playground).
   flags, so a bug in those flags cannot fool the checker.
 - **Directed tests:** FIFO order, overflow (write when full),
   underflow (read when empty), edge data values 0 and 255
-- **Constrained-random test:** random data and a random mix of
-  reads and writes; reproducible with `-seed`
+- **Randomized test:** random data and a random mix of reads and
+  writes (2000 transactions), reproducible with `-seed`
 - **Functional coverage:** occupancy (empty / partly / full),
   write-when-full, read-when-empty, data edge values.
   Coverage holes were found and closed with directed tests (100%).
+- **SystemVerilog Assertions (SVA)**, checked on every clock edge:
+  | Assertion | Rule |
+  |---|---|
+  | `a_not_full_and_empty` | the FIFO is never full and empty at the same time |
+  | `a_no_read_when_empty` | a read from an empty FIFO does not change `dout` |
+  | `a_no_write_when_full` | a write to a full FIFO changes neither `count` nor the write pointer |
 
 ## Bug injection
 To check that the testbench really finds bugs, I injected design bugs:
+
 | Injected bug | Caught by |
 |---|---|
 | Counter only 2 bits wide (wraps at 4 → FIFO reports empty when full) | full-flag check, scoreboard (lost and stuck data) |
 | Read allowed when FIFO is empty | read-when-empty check |
+| `full` flag always 1 | `a_not_full_and_empty` at the first cycle after reset, 75 ns before the scoreboard |
+| Write allowed when FIFO is full (overwrites oldest data) | `a_no_write_when_full`, one cycle after the bad write, before the scoreboard saw the corrupted data |
 
-The random test alone also detected the counter bug, without the
+The randomized test alone also detected the counter bug, without the
 directed "fill the FIFO" test.
+
+**Lesson learned:** the first version of `a_no_write_when_full` only
+checked `count` and missed the overwrite bug. Adding the write pointer
+to the rule made it catch the bug: an assertion only catches what it checks.
 
 ## How to run
 EDA Playground → Cadence Xcelium, run options:
@@ -37,5 +50,4 @@ EDA Playground → Cadence Xcelium, run options:
 
 ## Next steps
 - Parameterized depth/width
-- SystemVerilog Assertions (SVA)
 - Class-based and UVM testbench
