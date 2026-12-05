@@ -23,7 +23,7 @@ module tb_fifo;
     @(negedge clk);
     wr_en = 1;
     din   = data;
-    if (ref_q.size() < 4) ref_q.push_back(data);
+    if (ref_q.size() < 4) ref_q.push_back(data);   // model decides by itself
     @(negedge clk);
     wr_en = 0;
   endtask
@@ -33,7 +33,7 @@ module tb_fifo;
     logic       was_empty;
     @(negedge clk);
     rd_en = 1;
-    was_empty = (ref_q.size() == 0);
+    was_empty = (ref_q.size() == 0);               // model decides by itself
     @(negedge clk);
     rd_en = 0;
     if (!was_empty) begin
@@ -46,37 +46,49 @@ module tb_fifo;
     end
   endtask
 
-  // ⭐ ================= COVERAGE (the checklist) =================
+  // ================= COVERAGE =================
   covergroup fifo_cg;
+    cp_count: coverpoint dut.count {          // how full is the FIFO?
+      bins empty  = {0};
+      bins partly = {[1:3]};
+      bins full   = {4};
+    }
+    cp_wr_full: coverpoint (wr_en && full) {  // write while full?
+      bins happened = {1};
+    }
+    cp_rd_empty: coverpoint (rd_en && empty) { // read while empty?
+      bins happened = {1};
+    }
+    cp_din: coverpoint din iff (wr_en) {      // which values were written?
+      bins zero   = {0};
+      bins middle = {[1:254]};
+      bins max    = {255};
+    }
+  endgroup
 
-  // Checklist 1: how full is the FIFO?
-  cp_count: coverpoint dut.count {
-    bins empty  = {0};
-    bins partly = {[1:3]};
-    bins full   = {4};
-  }
+  fifo_cg cg = new();
+  always @(posedge clk) cg.sample();
 
-  // Checklist 2: did we ever try to WRITE while FULL?
-  cp_wr_full: coverpoint (wr_en && full) {
-    bins happened = {1};
-  }
+  // ================= ASSERTIONS =================
 
-  // Checklist 3: did we ever try to READ while EMPTY?
-  cp_rd_empty: coverpoint (rd_en && empty) {
-    bins happened = {1};
-  }
+  // Rule 1: never full and empty at the same time
+  a_not_full_and_empty: assert property (
+    @(posedge clk) disable iff (rst)
+    !(full && empty)
+  ) else $error("FIFO is FULL and EMPTY at the same time!");
 
-  // Checklist 4: which values did we write?
-  cp_din: coverpoint din iff (wr_en) {
-    bins zero   = {0};
-    bins middle = {[1:254]};
-    bins max    = {255};
-  }
+  // Rule 2: reading an empty FIFO must not change dout
+  a_no_read_when_empty: assert property (
+    @(posedge clk) disable iff (rst)
+    (rd_en && empty) |=> $stable(dout)
+  ) else $error("Read from EMPTY FIFO changed dout!");
 
-endgroup
-  //  ============================================================
-fifo_cg cg = new();                   // ← creates "cg"
-always @(posedge clk) cg.sample();    // ← ticks the boxes
+    // Rule 3: writing to a full FIFO must change NOTHING (count and write pointer)
+  a_no_write_when_full: assert property (
+    @(posedge clk) disable iff (rst)
+    (wr_en && full && !rd_en) |=> $stable(dut.count) && $stable(dut.wr_ptr)
+  ) else $error("Write to FULL FIFO changed count or write pointer!");
+
   // ================= TESTS =================
   initial begin
     $dumpfile("dump.vcd"); $dumpvars;
@@ -97,22 +109,23 @@ always @(posedge clk) cg.sample();    // ← ticks the boxes
     // TEST 3: read when empty
     read_and_check();
 
-    // TEST 4: random values AND random write/read
-    for (int i = 0; i < 50; i++) begin
+    // TEST 4: edge values (guarantees din coverage)
+    write(0); write(255);
+    read_and_check(); read_and_check();
+
+    // TEST 5: random values AND random write/read
+    for (int i = 0; i < 2000; i++) begin
       if ($urandom_range(1, 0) == 1)
         write($urandom_range(255, 0));
-     else
-       read_and_check();
+      else
+        read_and_check();
     end
-   // TEST 5: edge values
-//write(0);   write(255);
-//read_and_check(); read_and_check();
 
-   $display("count    = %0.1f %%", cg.cp_count.get_coverage());
-   $display("wr_full  = %0.1f %%", cg.cp_wr_full.get_coverage());
-   $display("rd_empty = %0.1f %%", cg.cp_rd_empty.get_coverage());
-   $display("din      = %0.1f %%", cg.cp_din.get_coverage());
-   $display("Test finished");
-   $finish;
+    $display("count    = %0.1f %%", cg.cp_count.get_coverage());
+    $display("wr_full  = %0.1f %%", cg.cp_wr_full.get_coverage());
+    $display("rd_empty = %0.1f %%", cg.cp_rd_empty.get_coverage());
+    $display("din      = %0.1f %%", cg.cp_din.get_coverage());
+    $display("Test finished");
+    $finish;
   end
 endmodule
