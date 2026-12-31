@@ -1,32 +1,50 @@
 # Synchronous FIFO – Design & Verification (SystemVerilog)
 
-A 4-entry, 8-bit synchronous FIFO and a self-checking, layered
-SystemVerilog testbench, simulated with Cadence Xcelium (EDA Playground).
+A 4-entry, 8-bit synchronous FIFO, verified with two SystemVerilog
+testbenches: a module-based layered testbench and a fully class-based
+testbench. Simulated with Cadence Xcelium (EDA Playground).
 
 ## Design (`rtl/fifo.sv`)
 - Circular buffer with 2-bit read/write pointers (wrap-around)
 - 3-bit occupancy counter driving `full` / `empty` flags
 - Writes are ignored when full, reads are ignored when empty
 
-## Testbench architecture (`tb/tb_fifo.sv`)
+## Testbenches
+
+| File | Style | Contents |
+|---|---|---|
+| `tb/tb_fifo.sv` | module-based, layered | directed + random tests, monitor, mailbox, scoreboard, coverage, SVA |
+| `tb/tb_fifo_class.sv` | fully class-based | generator, driver, monitor, scoreboard and environment classes |
+
+## Class-based architecture (`tb/tb_fifo_class.sv`)
 
 ```
-transaction ──► driver ──► DUT pins
-                             ├──► monitor ──mailbox──► scoreboard (model + check)
-                             ├──► functional coverage
-                             └──► SVA assertions
+ environment
+ ├── generator ──mailbox──► driver ──virtual interface──► DUT pins
+ │                                                           │
+ └── scoreboard ◄──mailbox── monitor ◄──virtual interface────┘
 ```
 
-- **Transaction class** (`fifo_txn`): `rand` fields for operation and data,
-  with a `dist` constraint (~70% writes) to steer the test toward full/overflow.
-- **Driver** tasks: only drive the pins (write / read); no checking.
+- **Interface** (`fifo_if`): bundles all DUT signals; classes access it
+  through a **virtual interface** passed in their constructors.
+- **Transaction** (`fifo_txn`): `rand` fields with a `dist` constraint
+  (~70% writes) to steer the test toward full/overflow; `virtual` methods,
+  so derived transactions (e.g. write-only) can override behavior.
+- **Generator:** creates a new randomized transaction for each item and
+  sends it to the driver through a mailbox.
+- **Driver:** takes transactions from the mailbox and drives the pins.
 - **Monitor:** samples the pins and rebuilds transactions. Read data is
   sampled one cycle after the read request, when `dout` is valid.
-- **Mailbox:** carries the monitor's transactions to the scoreboard.
-- **Scoreboard:** keeps its own queue-based reference model, fed only by the
-  monitor, and compares every read. It never uses the DUT's `full`/`empty`
-  flags, so a bug in those flags cannot fool the checker. A short drain time
-  at the end lets the last transactions reach the scoreboard.
+- **Scoreboard:** keeps its own queue-based reference model, fed only by
+  the monitor, and compares every read. It never uses the DUT's
+  `full`/`empty` flags, so a bug in those flags cannot fool the checker.
+- **Environment:** builds and connects all components, starts the
+  `forever` tasks with `fork … join_none`, and waits for a drain time
+  before reporting.
+
+Result: 2000 random transactions, 0 scoreboard errors, 100% functional coverage.
+
+## Coverage and assertions (both testbenches)
 - **Functional coverage:** occupancy (empty / partly / full),
   write-when-full, read-when-empty, data edge values.
   Coverage holes were found and closed with directed tests (100%).
@@ -37,10 +55,12 @@ transaction ──► driver ──► DUT pins
   | `a_no_read_when_empty` | a read from an empty FIFO does not change `dout` |
   | `a_no_write_when_full` | a write to a full FIFO changes neither `count` nor the write pointer |
 
-## Tests
+## Tests (`tb/tb_fifo.sv`)
 - **Directed:** FIFO order, overflow (write when full), underflow
   (read when empty), edge data values 0 and 255
 - **Constrained-random:** 2000 random transactions, reproducible with `-seed`
+- **Inheritance:** a write-only transaction class (derived from `fifo_txn`)
+  reused with the same driver task, without changing it
 
 ## Bug injection
 To check that the testbench really finds bugs, I injected design bugs:
@@ -63,11 +83,14 @@ directed "fill the FIFO" test.
   counter bug. Making the model count on its own gave honest error messages.
 - The scoreboard first reported one read too few: the last read's data
   arrives one cycle later. A drain time before reporting fixed it.
+- After converting the testbench to an interface, the results were
+  identical (same seed, same counts), confirming a behavior-preserving refactor.
 
 ## How to run
 EDA Playground → Cadence Xcelium, run options:
 `-timescale 1ns/1ns -sysv -access +rw -coverage functional`
 
 ## Next steps
+- UVM version of the testbench
 - Parameterized depth/width
-- Fully class-based and UVM testbench
+- Simultaneous read/write corner case
